@@ -50,9 +50,13 @@ inputs:
     required: false
     default: ""
   deploy-timeout:
-    description: Seconds to wait for the deployment to end once requested, Dokploy's queue included (it is shared by every project); the commit read afterwards adds up to 30 seconds.
+    description: Seconds to wait for the deployment to end once requested, Dokploy's queue included (it is shared by every project) — or, with `queue-timeout` set, once Dokploy started it; the commit read afterwards adds up to 30 seconds.
     required: false
     default: "1800"
+  queue-timeout:
+    description: "Seconds to wait for Dokploy to start the deployment (its queue runs a set number of builds at a time for the whole instance). Set: `deploy-timeout` counts only from the start, so a long queue no longer eats the build's time, and the step waits at most `queue-timeout` + `deploy-timeout`. Empty (the default): `deploy-timeout` covers the queue and the run."
+    required: false
+    default: ""
 
 outputs:
   deployment-id:
@@ -86,6 +90,7 @@ runs:
         DOKPLOY_DEPLOY_DEPLOY: ${{ inputs.deploy }}
         DOKPLOY_DEPLOY_COMMIT: ${{ inputs.commit }}
         DOKPLOY_DEPLOY_DEPLOY_TIMEOUT: ${{ inputs.deploy-timeout }}
+        DOKPLOY_DEPLOY_QUEUE_TIMEOUT: ${{ inputs.queue-timeout }}
         DOKPLOY_DEPLOY_VERSION_ENV: ${{ inputs.version-env }}
         DOKPLOY_DEPLOY_OPENBAO_URL: ${{ inputs.openbao-url }}
         DOKPLOY_DEPLOY_OPENBAO_TOKEN: ${{ inputs.openbao-token }}

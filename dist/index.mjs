@@ -34489,6 +34489,7 @@ var inputVariables = {
   deploy: "DOKPLOY_DEPLOY_DEPLOY",
   commit: "DOKPLOY_DEPLOY_COMMIT",
   deployTimeout: "DOKPLOY_DEPLOY_DEPLOY_TIMEOUT",
+  queueTimeout: "DOKPLOY_DEPLOY_QUEUE_TIMEOUT",
   versionEnv: "DOKPLOY_DEPLOY_VERSION_ENV",
   openbaoUrl: "DOKPLOY_DEPLOY_OPENBAO_URL",
   openbaoToken: "DOKPLOY_DEPLOY_OPENBAO_TOKEN",
@@ -34630,6 +34631,10 @@ var ActionInputs = class _ActionInputs extends Context_exports.Service()("dokplo
         Config_exports.withDefault(defaultDeployTimeoutSeconds),
         Config_exports.map((seconds2) => Duration_exports.seconds(seconds2))
       ),
+      queueTimeout: optionalInput({
+        schema: TimeoutSeconds,
+        name: inputVariables.queueTimeout
+      }).pipe(Config_exports.map(Option_exports.map((seconds2) => Duration_exports.seconds(seconds2)))),
       versionEnv: optionalInput({
         schema: VersionVariable,
         name: inputVariables.versionEnv
@@ -34672,6 +34677,7 @@ var ActionInputs = class _ActionInputs extends Context_exports.Service()("dokplo
     deploy: true,
     commit: Option_exports.some(testCommit),
     deployTimeout: Duration_exports.seconds(defaultDeployTimeoutSeconds),
+    queueTimeout: Option_exports.none(),
     versionEnv: Option_exports.none(),
     openbao: Option_exports.none(),
     outputFile: Option_exports.none(),
@@ -35163,6 +35169,13 @@ ${quotedLog(log3)}`
     });
   }
 };
+function timeoutMessage({
+  seconds: seconds2,
+  report,
+  wait
+}) {
+  return report.deploymentId === void 0 ? `Dokploy did not start the deployment within ${seconds2} seconds: it is still waiting in Dokploy's queue, shared by every project; ${wait === "queue" ? "raise queue-timeout" : "raise deploy-timeout, or give the queue its own queue-timeout,"} if the queue is often this long` : `Dokploy deployment ${report.deploymentId} was still ${report.status} ${wait === "run" ? `${seconds2} seconds after it started` : `after ${seconds2} seconds`}; it goes on in Dokploy, raise deploy-timeout if builds are often this long`;
+}
 var DeploymentTimeoutError = class _DeploymentTimeoutError extends Schema_exports.TaggedError()(
   "DeploymentTimeoutError",
   {
@@ -35172,12 +35185,16 @@ var DeploymentTimeoutError = class _DeploymentTimeoutError extends Schema_export
 ) {
   static after({
     timeout: timeout4,
-    report
+    report,
+    wait = "whole"
   }) {
-    const seconds2 = Duration_exports.toSeconds(timeout4);
     return new _DeploymentTimeoutError({
       report,
-      message: report.deploymentId === void 0 ? `Dokploy did not start the deployment within ${seconds2} seconds: it is still waiting in Dokploy's queue, shared by every project; raise deploy-timeout if the queue is often this long` : `Dokploy deployment ${report.deploymentId} was still ${report.status} after ${seconds2} seconds; it goes on in Dokploy, raise deploy-timeout if builds are often this long`
+      message: timeoutMessage({
+        report,
+        wait,
+        seconds: Duration_exports.toSeconds(timeout4)
+      })
     });
   }
 };
@@ -35328,13 +35345,23 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
       })
     );
   }
-  requestDeployment({ composeId, timeout: timeout4 }) {
+  requestDeployment({
+    composeId,
+    timeout: timeout4,
+    queueTimeout
+  }) {
     return pipe(
       this.dependencies.dokploy.deployCompose(composeId),
       Effect_exports.tap(
         () => effect_log_exports.info("ComposeDeployer requested the deployment", {
           composeId,
-          timeoutSeconds: Duration_exports.toSeconds(timeout4)
+          timeoutSeconds: Duration_exports.toSeconds(timeout4),
+          ...Option_exports.match(queueTimeout, {
+            onNone: () => ({}),
+            onSome: (queue) => ({
+              queueTimeoutSeconds: Duration_exports.toSeconds(queue)
+            })
+          })
         })
       ),
       Effect_exports.withSpan("ComposeDeployer.requestDeployment", {
@@ -35349,9 +35376,55 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
     return pipe(
       Ref_exports.make(Option_exports.none()),
       Effect_exports.flatMap(
-        (seen) => this.pollUntilFinished({ known, seen, request: request3 })
+        (seen) => Option_exports.match(request3.queueTimeout, {
+          onNone: () => this.pollUntilFinished({
+            known,
+            seen,
+            request: request3,
+            timeout: request3.timeout,
+            wait: "whole"
+          }),
+          onSome: (queueTimeout) => pipe(
+            this.awaitPickup({ known, seen, request: request3, queueTimeout }),
+            Effect_exports.andThen(
+              () => this.pollUntilFinished({
+                known,
+                seen,
+                request: request3,
+                timeout: request3.timeout,
+                wait: "run"
+              })
+            )
+          )
+        })
       ),
       Effect_exports.withSpan("ComposeDeployer.awaitEnd", {
+        attributes: { composeId: request3.composeId }
+      })
+    );
+  }
+  awaitPickup({
+    known,
+    seen,
+    request: request3,
+    queueTimeout
+  }) {
+    return pipe(
+      this.observe({ known, seen, composeId: request3.composeId }),
+      Effect_exports.repeat({
+        schedule: Schedule_exports.spaced(pollInterval),
+        until: Option_exports.isSome
+      }),
+      Effect_exports.catch((error3) => this.lostSight({ seen, error: error3 })),
+      Effect_exports.timeoutOrElse({
+        duration: queueTimeout,
+        orElse: () => this.timedOut({
+          seen,
+          timeout: queueTimeout,
+          wait: "queue"
+        })
+      }),
+      Effect_exports.withSpan("ComposeDeployer.awaitPickup", {
         attributes: { composeId: request3.composeId }
       })
     );
@@ -35359,7 +35432,9 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
   pollUntilFinished({
     known,
     seen,
-    request: request3
+    request: request3,
+    timeout: timeout4,
+    wait
   }) {
     return pipe(
       this.observe({ known, seen, composeId: request3.composeId }),
@@ -35376,8 +35451,8 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
       ),
       Effect_exports.catch((error3) => this.lostSight({ seen, error: error3 })),
       Effect_exports.timeoutOrElse({
-        duration: request3.timeout,
-        orElse: () => this.timedOut({ seen, timeout: request3.timeout })
+        duration: timeout4,
+        orElse: () => this.timedOut({ seen, timeout: timeout4, wait })
       }),
       Effect_exports.withSpan("ComposeDeployer.pollUntilFinished", {
         attributes: { composeId: request3.composeId }
@@ -35411,7 +35486,8 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
   }
   timedOut({
     seen,
-    timeout: timeout4
+    timeout: timeout4,
+    wait
   }) {
     return pipe(
       Ref_exports.get(seen),
@@ -35419,6 +35495,7 @@ var DokployComposeDeployer = class _DokployComposeDeployer {
         (last2) => Effect_exports.fail(
           DeploymentTimeoutError.after({
             timeout: timeout4,
+            wait,
             report: Option_exports.match(last2, {
               onNone: () => ({ status: "queued" }),
               onSome: reportOf
@@ -39046,7 +39123,8 @@ var ManifestDeployAction = class _ManifestDeployAction {
       deployer.deploy({
         composeId: dokploy.composeId,
         commit: inputs.commit,
-        timeout: inputs.deployTimeout
+        timeout: inputs.deployTimeout,
+        queueTimeout: inputs.queueTimeout
       }),
       Effect_exports.tapError(
         (error3) => Option_exports.match(reportOfError(error3), {

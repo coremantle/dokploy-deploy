@@ -77,7 +77,8 @@ nothing. The runner — or the job's container image — must provide **Node.js
 | `pr-comment`     | no       | `true`                | `true`: `plan` on a pull request posts its report as one comment, edited on each run. `false`: log it only.                               |
 | `deploy`         | no       | `true`                | `true`: `apply` deploys the compose after writing the changes and waits for the result. `false`: no deploy.                               |
 | `commit`         | no       | `${{ github.sha }}`   | Full sha the deployment must have deployed. Empty: deploy without the check (the `sha` output stays empty).                               |
-| `deploy-timeout` | no       | `1800`                | Seconds to wait for the deployment to end once requested, Dokploy's queue included.                                                       |
+| `deploy-timeout` | no       | `1800`                | Seconds to wait for the deployment to end once requested, Dokploy's queue included — once started when `queue-timeout` is set.            |
+| `queue-timeout`  | no       | empty (off)           | Seconds to wait for Dokploy to start the deployment; set, `deploy-timeout` counts from the start: see [the deploy](#the-deploy).          |
 | `version-env`    | no       | empty (off)           | Variable name, e.g. `APP_VERSION`: `apply` also writes `<name>=<short sha>`, see [the deployed commit](#the-deployed-commit-version-env). |
 | `openbao-url`    | no       | empty                 | Base URL of OpenBao as the runner reaches it, e.g. `https://bao.example.com`. Read only with `openbao-token`.                             |
 | `openbao-token`  | no       | empty (off)           | OpenBao token reading the **metadata** of the referenced paths: see [the metadata check](#checking-openbao-metadata-openbao-token).       |
@@ -87,9 +88,9 @@ not `https`, a blank key or one with spaces or line breaks inside, a manifest
 path spanning several lines, an environment that is not a lowercase name, a
 mode other than `plan` / `apply`, a `pr-comment` or `deploy` other than
 `true` / `false`, a `commit` that is not a full 40- or 64-character sha, a
-`deploy-timeout` that is not a positive number of seconds, a `version-env`
-that is not a variable name (letters, digits and `_`, not starting with a
-digit), or an `openbao-token` without an `https` `openbao-url` fails the step.
+`deploy-timeout` or a set `queue-timeout` that is not a positive number of
+seconds, a `version-env` that is not a variable name (letters, digits and
+`_`, not starting with a digit), or an `openbao-token` without an `https` `openbao-url` fails the step.
 
 ## Outputs
 
@@ -563,11 +564,15 @@ job is green only when Dokploy deployed **the job's commit**:
    for a deploy (`compose.deploy`);
 2. it polls the deployments every 5 seconds: its deployment is the first one
    that was not there before the request. Dokploy runs deployments **one at
-   a time for the whole instance**, so it may wait minutes in the queue
-   behind other projects' deploys — `deploy-timeout` (30 minutes by default)
-   covers the queue and the build; a poll that fails on a network error, a
-   timeout, a 429 or a 5xx is retried up to 3 times; any other Dokploy error
-   fails the step, still reporting the deployment last seen;
+   a time for the whole instance** (its builds concurrency, 1 by default),
+   so it may wait minutes in the queue behind other projects' deploys —
+   `deploy-timeout` (30 minutes by default) covers the queue and the build.
+   With `queue-timeout` set, the two are bounded apart: the queue by
+   `queue-timeout`, the deployment by `deploy-timeout` from the poll that
+   first sees it (Dokploy creates it only when its queue starts it), so a
+   long queue never fails a build that runs in its usual time. A poll that
+   fails on a network error, a timeout, a 429 or a 5xx is retried up to 3
+   times; any other Dokploy error fails the step, still reporting the deployment last seen;
 3. on `error`, `cancelled` (or any other final status a later Dokploy may
    add), it fails the step with the last 50 lines of the deployment log
    (`deployment.readLogs`), each prefixed with `| ` — Dokploy leaves
@@ -584,7 +589,9 @@ job is green only when Dokploy deployed **the job's commit**:
 
 On timeout the step fails but the deployment goes on in Dokploy: the action
 cannot cancel it. The commit read after `done` and the requests themselves
-come on top of `deploy-timeout` (about a minute at most).
+come on top of `deploy-timeout` (about a minute at most), and with
+`queue-timeout` set the step can wait up to `queue-timeout` +
+`deploy-timeout`: keep the job's own timeout above that sum.
 
 Running `apply` again deploys again, even when nothing changed: re-running
 the latest job redeploys the same commit, which is how a secret rotated in

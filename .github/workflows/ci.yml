@@ -132,6 +132,9 @@ jobs:
           api-key: smoke-test-key-not-a-secret
           manifest: .github/smoke/dokploy.yml
           mode: apply
+          # Why: the second apply waits with a separate queue budget, so the queue-then-run path runs end to end too.
+          queue-timeout: "600"
+          deploy-timeout: "300"
 
       # Why: apply deploys on every run — a re-run redeploys the same commit (e.g. to pick up a rotated secret) — but writes nothing else the second time.
       - name: The second apply wrote nothing but a new deployment

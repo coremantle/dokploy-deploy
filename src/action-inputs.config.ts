@@ -25,6 +25,7 @@ export const inputVariables = {
   deploy: 'DOKPLOY_DEPLOY_DEPLOY',
   commit: 'DOKPLOY_DEPLOY_COMMIT',
   deployTimeout: 'DOKPLOY_DEPLOY_DEPLOY_TIMEOUT',
+  queueTimeout: 'DOKPLOY_DEPLOY_QUEUE_TIMEOUT',
   versionEnv: 'DOKPLOY_DEPLOY_VERSION_ENV',
   openbaoUrl: 'DOKPLOY_DEPLOY_OPENBAO_URL',
   openbaoToken: 'DOKPLOY_DEPLOY_OPENBAO_TOKEN',
@@ -177,6 +178,7 @@ export interface ActionInputsShape {
   readonly deploy: boolean
   readonly commit: Option.Option<string>
   readonly deployTimeout: Duration.Duration
+  readonly queueTimeout: Option.Option<Duration.Duration>
   readonly versionEnv: Option.Option<string>
   readonly openbao: Option.Option<OpenBaoAccess>
   readonly outputFile: Option.Option<string>
@@ -224,6 +226,10 @@ export class ActionInputs extends Context.Service<
         Config.withDefault(defaultDeployTimeoutSeconds),
         Config.map((seconds) => Duration.seconds(seconds)),
       ),
+      queueTimeout: optionalInput({
+        schema: TimeoutSeconds,
+        name: inputVariables.queueTimeout,
+      }).pipe(Config.map(Option.map((seconds) => Duration.seconds(seconds)))),
       versionEnv: optionalInput({
         schema: VersionVariable,
         name: inputVariables.versionEnv,
@@ -268,6 +274,7 @@ export class ActionInputs extends Context.Service<
       deploy: true,
       commit: Option.some(testCommit),
       deployTimeout: Duration.seconds(defaultDeployTimeoutSeconds),
+      queueTimeout: Option.none(),
       versionEnv: Option.none(),
       openbao: Option.none(),
       outputFile: Option.none(),
