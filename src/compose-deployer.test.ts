@@ -113,8 +113,15 @@ function request(fields: Partial<DeployRequest> = {}): DeployRequest {
     composeId: 'compose-hello',
     commit: Option.some(commit),
     timeout: Duration.minutes(30),
+    queueTimeout: Option.none(),
     ...fields,
   }
+}
+
+function queued(
+  polls: number,
+): ReadonlyArray<ReadonlyArray<DokployDeployment>> {
+  return Array.from({ length: polls }, () => [previous])
 }
 
 function deployFor({
@@ -386,6 +393,96 @@ describe('ComposeDeployer', () => {
       )
     }),
   )
+  effect(
+    'should give the deployment its whole timeout once Dokploy starts it after a long queue',
+    () =>
+      Effect.gen(function* () {
+        // Given: a request queued 20 minutes, then a deployment running 4 minutes
+        const { layer } = fakeDokploy({
+          answers: [
+            ...queued(1 + 240),
+            ...Array.from({ length: 48 }, () => [deployment(), previous]),
+            [done, previous],
+          ],
+        })
+
+        // When: deploying with an hour for the queue and 5 minutes for the run
+        const exit = yield* deployFor({
+          layer,
+          deployRequest: request({
+            timeout: Duration.minutes(5),
+            queueTimeout: Option.some(Duration.hours(1)),
+          }),
+          elapsed: '30 minutes',
+        })
+
+        // Then: the queue does not count against the run's 5 minutes
+        const report = yield* exit
+        expect(report).toEqual({
+          status: 'done',
+          deploymentId: 'deployment-new',
+          duration: 42,
+          sha: commit,
+        })
+      }),
+  )
+
+  effect('should time out on queue-timeout while Dokploy never starts it', () =>
+    Effect.gen(function* () {
+      // Given: a queue that never picks the deployment up
+      const { layer } = fakeDokploy({ answers: [[previous]] })
+
+      // When: the queue timeout goes by
+      const exit = yield* deployFor({
+        layer,
+        deployRequest: request({
+          timeout: Duration.minutes(5),
+          queueTimeout: Option.some(Duration.minutes(10)),
+        }),
+        elapsed: '10 minutes',
+      })
+
+      // Then: the step fails, still queued, naming queue-timeout
+      const error = yield* Effect.flip(exit)
+      expect(error).toEqual(
+        DeploymentTimeoutError.after({
+          timeout: Duration.minutes(10),
+          report: { status: 'queued' },
+          wait: 'queue',
+        }),
+      )
+      expect(error.message).toContain('raise queue-timeout')
+    }),
+  )
+
+  effect(
+    'should count deploy-timeout from the start when queue-timeout is set',
+    () =>
+      Effect.gen(function* () {
+        // Given: a request queued 10 minutes, then a deployment that never ends
+        const { layer } = fakeDokploy({
+          answers: [...queued(1 + 120), [deployment(), previous]],
+        })
+
+        // When: 10 minutes of queue and the 5 minutes of the run go by
+        const exit = yield* deployFor({
+          layer,
+          deployRequest: request({
+            timeout: Duration.minutes(5),
+            queueTimeout: Option.some(Duration.hours(1)),
+          }),
+          elapsed: '16 minutes',
+        })
+
+        // Then: the step fails on the run, not on the queue
+        const error = yield* Effect.flip(exit)
+        expect(error).toBeInstanceOf(DeploymentTimeoutError)
+        expect(error.message).toContain(
+          'deployment-new was still running 300 seconds after it started',
+        )
+      }),
+  )
+
   effect('should poll again after a transient Dokploy error', () =>
     Effect.gen(function* () {
       // Given: one poll answered by a proxy 502 while the deployment runs

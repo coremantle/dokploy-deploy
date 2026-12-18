@@ -434,6 +434,7 @@ describe('ActionInputs of the deploy', () => {
         [inputVariables.deploy]: 'false ',
         [inputVariables.commit]: ` ${sha}`,
         [inputVariables.deployTimeout]: '600',
+        [inputVariables.queueTimeout]: ' 3600',
         [inputVariables.outputFile]: '/runner/_temp/output',
       }
 
@@ -446,6 +447,9 @@ describe('ActionInputs of the deploy', () => {
       expect(inputs.deploy).toBe(false)
       expect(inputs.commit).toEqual(Option.some(sha.toLowerCase()))
       expect(Duration.toSeconds(inputs.deployTimeout)).toBe(600)
+      expect(Option.map(inputs.queueTimeout, Duration.toSeconds)).toEqual(
+        Option.some(3600),
+      )
       expect(inputs.outputFile).toEqual(Option.some('/runner/_temp/output'))
     }),
   )
@@ -476,6 +480,36 @@ describe('ActionInputs of the deploy', () => {
       )
 
       // Then: the action fails before calling Dokploy
+      expect(Exit.isFailure(outcome)).toBe(true)
+    }),
+  )
+
+  effect('should read a blank queue timeout as no separate queue budget', () =>
+    Effect.gen(function* () {
+      // Given: the input left at its default
+      const environment = { ...validInputs, [inputVariables.queueTimeout]: '' }
+
+      // When: reading the inputs
+      const inputs = yield* ActionInputs.pipe(
+        Effect.provide(layerWithEnvironment(environment)),
+      )
+
+      // Then: deploy-timeout covers the queue, as before
+      expect(inputs.queueTimeout).toEqual(Option.none())
+    }),
+  )
+
+  effect('should refuse a queue timeout that is not a positive integer', () =>
+    Effect.gen(function* () {
+      // Given: a queue timeout of zero
+      const environment = { ...validInputs, [inputVariables.queueTimeout]: '0' }
+
+      // When: reading the inputs
+      const outcome = yield* Effect.exit(
+        ActionInputs.pipe(Effect.provide(layerWithEnvironment(environment))),
+      )
+
+      // Then: the action fails instead of never waiting
       expect(Exit.isFailure(outcome)).toBe(true)
     }),
   )

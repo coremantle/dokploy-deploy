@@ -264,6 +264,7 @@ class ManifestDeployAction implements DeployActionShape {
         composeId: dokploy.composeId,
         commit: inputs.commit,
         timeout: inputs.deployTimeout,
+        queueTimeout: inputs.queueTimeout,
       }),
       Effect.tapError((error) =>
         Option.match(reportOfError(error), {
