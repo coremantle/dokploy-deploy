@@ -97,6 +97,54 @@ describe('renderPlanReport', () => {
     )
   })
 
+  it('should say that a manifest without domains has no public host', () => {
+    // Given: a plan with no declared domain and nothing on the compose
+    const plan: DeploymentPlan = { ...basePlan, domains: [] }
+
+    // When: rendering the report
+    const report = renderPlanReport(plan)
+
+    // Then: the domains section says no change and why there is no route
+    expect(report).toContain('`apply` would change nothing.')
+    expect(report).toContain(
+      '#### Domains\n\nNo change.\n\nThe manifest declares no domain: the service has no public host',
+    )
+  })
+
+  it('should list the deletions when the manifest declares no domain', () => {
+    // Given: no declared domain, and a domain left on the compose in Dokploy
+    const plan: DeploymentPlan = {
+      ...changedPlan,
+      domains: [],
+      changes: {
+        ...changedPlan.changes,
+        domains: { ...changedPlan.changes.domains, create: [], update: [] },
+      },
+    }
+
+    // When: rendering the report
+    const report = renderPlanReport(plan)
+
+    // Then: the deletion has its row and the note explains it
+    expect(report).toContain(
+      '| delete | `http://old.demo.example.com/` | `?:?` |',
+    )
+    expect(report).toContain(
+      '`apply` deletes any domain the compose has in Dokploy.',
+    )
+  })
+
+  it('should not add the no-domain note when the manifest declares domains', () => {
+    // Given: a plan with a declared domain
+    const plan: DeploymentPlan = { ...changedPlan, domains: [web] }
+
+    // When: rendering the report
+    const report = renderPlanReport(plan)
+
+    // Then: no note about a missing public host
+    expect(report).not.toContain('declares no domain')
+  })
+
   it('should keep a hostile name from breaking out of its cell', () => {
     // Given: a key name read back from Dokploy with markdown in it
     const plan: DeploymentPlan = {

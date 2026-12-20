@@ -335,6 +335,37 @@ function resolveOpenBaoProvider({
   )
 }
 
+function desiredDomainsOf({
+  manifest,
+  environment,
+  services,
+}: Pick<SelectedEnvironment, 'manifest' | 'environment'> & {
+  readonly services: ReadonlyArray<string>
+}) {
+  if (Array.isReadonlyArrayEmpty(manifest.domains)) {
+    return Effect.succeed<ReadonlyArray<DesiredDomain>>([]).pipe(
+      Effect.withSpan('DeploymentPlanner.desiredDomains'),
+    )
+  }
+  return pipe(
+    Option.fromUndefinedOr(environment.domain),
+    // Defect: the manifest schema refuses an environment without a domain when domains declares a route.
+    Effect.fromOption(
+      () => 'an environment needs a domain when domains declares a route',
+    ),
+    Effect.orDie,
+    Effect.flatMap((parentDomain) =>
+      desiredDomains({
+        parentDomain,
+        services,
+        domains: manifest.domains,
+        compose: manifest.composeFile,
+      }),
+    ),
+    Effect.withSpan('DeploymentPlanner.desiredDomains'),
+  )
+}
+
 interface RenderedSecrets {
   readonly secrets: SecretsPlan
   readonly keys: ReadonlyArray<string>
@@ -406,10 +437,9 @@ class ManifestDeploymentPlanner implements DeploymentPlannerShape {
       Effect.flatMap((compose) =>
         Effect.all({
           compose: Effect.succeed(compose),
-          domains: desiredDomains({
-            domains: manifest.domains,
-            parentDomain: environment.domain,
-            compose: manifest.composeFile,
+          domains: desiredDomainsOf({
+            manifest,
+            environment,
             services: compose.services,
           }),
           target: this.resolveTarget(environment.dokploy),

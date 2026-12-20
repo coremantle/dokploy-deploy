@@ -124,12 +124,11 @@
             "domain": {
               "type": "string",
               "pattern": "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$",
-              "description": "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`."
+              "description": "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`. Required when `domains` declares at least one entry; omit it for a service with no public host."
             }
           },
           "required": [
-            "dokploy",
-            "domain"
+            "dokploy"
           ],
           "additionalProperties": false
         }
@@ -139,84 +138,6 @@
     },
     "domains": {
       "type": "array",
-      "prefixItems": [
-        {
-          "type": "object",
-          "properties": {
-            "service": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
-              "description": "Service of the compose file the domain routes to."
-            },
-            "subdomain": {
-              "type": "string",
-              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-            },
-            "port": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535,
-              "description": "Container port the domain routes to."
-            },
-            "path": {
-              "type": "string",
-              "pattern": "^\\/\\S*$",
-              "default": "/"
-            },
-            "https": {
-              "type": "boolean",
-              "default": true
-            },
-            "certificateType": {
-              "type": "string",
-              "enum": [
-                "letsencrypt",
-                "none",
-                "custom"
-              ],
-              "default": "letsencrypt"
-            },
-            "allowedMethods": {
-              "type": "array",
-              "prefixItems": [
-                {
-                  "type": "string",
-                  "enum": [
-                    "GET",
-                    "HEAD",
-                    "POST",
-                    "PUT",
-                    "PATCH",
-                    "DELETE",
-                    "OPTIONS"
-                  ]
-                }
-              ],
-              "minItems": 1,
-              "items": {
-                "type": "string",
-                "enum": [
-                  "GET",
-                  "HEAD",
-                  "POST",
-                  "PUT",
-                  "PATCH",
-                  "DELETE",
-                  "OPTIONS"
-                ]
-              },
-              "uniqueItems": true
-            }
-          },
-          "required": [
-            "service",
-            "subdomain",
-            "port"
-          ],
-          "additionalProperties": false
-        }
-      ],
-      "minItems": 1,
       "items": {
         "type": "object",
         "properties": {
@@ -291,13 +212,14 @@
           "port"
         ],
         "additionalProperties": false
-      }
+      },
+      "description": "Public routes of the compose, the same in every environment. Absent or empty: the service has no public host, and `apply` deletes every domain the compose has in Dokploy.",
+      "default": []
     }
   },
   "required": [
     "version",
-    "environments",
-    "domains"
+    "environments"
   ],
   "additionalProperties": false,
   "title": "dokploy-deploy manifest",

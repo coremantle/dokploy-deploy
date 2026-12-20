@@ -169,7 +169,7 @@ const ParentDomain = Schema.String.check(
   ),
 ).annotate({
   description:
-    "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`.",
+    "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`. Required when `domains` declares at least one entry; omit it for a service with no public host.",
 })
 
 const Subdomain = Schema.String.check(
@@ -250,7 +250,7 @@ const ManifestEnvironment = Schema.Struct({
   }),
   secrets: Schema.optionalKey(EnvironmentSecrets),
   env: Schema.optionalKey(PlainEnv),
-  domain: ParentDomain,
+  domain: Schema.optionalKey(ParentDomain),
 })
 
 export const Manifest = Schema.Struct({
@@ -264,7 +264,13 @@ export const Manifest = Schema.Struct({
   environments: Schema.Record(EnvironmentName, ManifestEnvironment).check(
     Schema.isMinProperties(1),
   ),
-  domains: Schema.NonEmptyArray(ManifestDomain),
+  domains: Schema.Array(ManifestDomain)
+    .annotate({
+      default: [],
+      description:
+        'Public routes of the compose, the same in every environment. Absent or empty: the service has no public host, and `apply` deletes every domain the compose has in Dokploy.',
+    })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 })
   .annotate({
     title: 'dokploy-deploy manifest',
@@ -279,6 +285,16 @@ export const Manifest = Schema.Struct({
       return secrets !== undefined || infisical.length === 0
         ? true
         : `environment(s) ${infisical.join(', ')} read Infisical (no \`secrets.openbao\`), which needs the top-level \`secrets.folder\``
+    }),
+  )
+  .check(
+    Schema.makeFilter(({ domains, environments }) => {
+      const withoutDomain = Object.entries(environments)
+        .filter(([, environment]) => environment.domain === undefined)
+        .map(([name]) => name)
+      return domains.length === 0 || withoutDomain.length === 0
+        ? true
+        : `environment(s) ${withoutDomain.join(', ')} declare no \`domain\`, which every environment needs when \`domains\` declares a route`
     }),
   )
 

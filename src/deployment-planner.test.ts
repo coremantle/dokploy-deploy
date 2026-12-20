@@ -346,6 +346,99 @@ describe('DeploymentPlanner', () => {
     }),
   )
 
+  effect('should plan no domain for a manifest that declares none', () =>
+    Effect.gen(function* () {
+      // Given: a service with no public host, its environment without a domain
+      const manifest: Manifest = {
+        ...demoManifest,
+        environments: {
+          production: {
+            dokploy: {
+              project: 'Demo',
+              environment: 'production',
+              compose: 'hello',
+            },
+          },
+        },
+        domains: [],
+      }
+      const { layer } = plannerIn({ manifest, keys: ['MESSAGE'] })
+
+      // When: planning
+      const plan = yield* planWith(layer)
+
+      // Then: no route is desired and nothing changes on the domains
+      expect(plan.domains).toEqual([])
+      expect(plan.changes.domains).toEqual({
+        create: [],
+        update: [],
+        delete: [],
+        unchanged: [],
+      })
+    }),
+  )
+
+  effect(
+    'should delete every domain of the compose when the manifest declares none',
+    () =>
+      Effect.gen(function* () {
+        // Given: an empty domain list, and Dokploy holding a route on the compose
+        const manifest: Manifest = { ...demoManifest, domains: [] }
+        const { layer } = plannerIn({
+          manifest,
+          keys: ['MESSAGE'],
+          currentDomains: [
+            {
+              domainId: 'domain-old',
+              host: 'hello.demo.example.com',
+              path: '/',
+              port: 8080,
+              serviceName: 'hello',
+              https: true,
+              certificateType: 'letsencrypt',
+            },
+          ],
+        })
+
+        // When: planning
+        const plan = yield* planWith(layer)
+
+        // Then: the undeclared route is planned for deletion, as any other
+        expect(plan.changes.domains.create).toEqual([])
+        expect(
+          plan.changes.domains.delete.map(({ domainId }) => domainId),
+        ).toEqual(['domain-old'])
+      }),
+  )
+
+  effect(
+    'should report every router host when the manifest declares no domain',
+    () =>
+      Effect.gen(function* () {
+        // Given: no domain declared, a Traefik router left in the compose labels
+        const manifest: Manifest = { ...demoManifest, domains: [] }
+        const compose: ComposeFile = {
+          ...demoCompose,
+          routerHosts: [
+            {
+              service: 'hello',
+              router: 'hello-methods-web',
+              host: 'hello.demo.example.com',
+            },
+          ],
+        }
+        const { layer } = plannerIn({ manifest, compose, keys: ['MESSAGE'] })
+
+        // When: planning
+        const plan = yield* planWith(layer)
+
+        // Then: the router host is stray, since no environment declares it
+        expect(plan.strayRouterHosts.map(({ host }) => host)).toEqual([
+          'hello.demo.example.com',
+        ])
+      }),
+  )
+
   effect('should plan the same thing when run a second time', () =>
     Effect.gen(function* () {
       // Given: the same inputs and a provider listing keys in another order

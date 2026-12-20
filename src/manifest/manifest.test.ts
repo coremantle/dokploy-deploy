@@ -158,20 +158,70 @@ describe('Manifest', () => {
     }),
   )
 
-  effect('should refuse a manifest without any domain', () =>
+  effect(
+    'should decode a manifest without the domains key and without any environment domain',
+    () =>
+      Effect.gen(function* () {
+        // Given: a service with no public host — no domains, no environment domain
+        const yaml = templateManifest
+          .replace(/\ndomains:[\s\S]*$/u, '\n')
+          .replace('    domain: template.example.com\n', '')
+
+        // When: decoding it
+        const manifest = yield* decode(yaml)
+
+        // Then: the domains default to none and the environment has no domain
+        expect(manifest.domains).toEqual([])
+        expect(manifest.environments['production']?.domain).toBeUndefined()
+      }),
+  )
+
+  effect('should decode an empty domain list', () =>
     Effect.gen(function* () {
-      // Given: an empty domain list
+      // Given: an explicitly empty domain list, the environment domain kept
       const yaml = templateManifest.replace(
         /domains:[\s\S]*$/u,
         'domains: []\n',
       )
 
       // When: decoding it
-      const outcome = yield* decodeExit(yaml)
+      const manifest = yield* decode(yaml)
 
-      // Then: decoding fails
-      expect(Exit.isFailure(outcome)).toBe(true)
+      // Then: no route is declared and the unused domain is kept as written
+      expect(manifest.domains).toEqual([])
+      expect(manifest.environments['production']?.domain).toBe(
+        'template.example.com',
+      )
     }),
+  )
+
+  effect(
+    'should refuse an environment without a domain when domains declares a route',
+    () =>
+      Effect.gen(function* () {
+        // Given: two routes declared, a second environment without a domain
+        const yaml = templateManifest.replace(
+          '    domain: template.example.com\n',
+          [
+            '    domain: template.example.com',
+            '  staging:',
+            '    dokploy:',
+            '      project: template',
+            '      environment: staging',
+            '      compose: template',
+            '',
+          ].join('\n'),
+        )
+
+        // When: decoding it
+        const outcome = yield* decodeExit(yaml)
+
+        // Then: decoding fails and names the environment lacking its domain
+        expect(Exit.isFailure(outcome)).toBe(true)
+        expect(String(outcome)).toContain(
+          'environment(s) staging declare no `domain`',
+        )
+      }),
   )
 
   it.each([
@@ -623,7 +673,7 @@ describe('manifestJsonSchema', () => {
     expect(jsonSchema).toMatchObject({
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       additionalProperties: false,
-      required: ['version', 'environments', 'domains'],
+      required: ['version', 'environments'],
     })
   })
 })

@@ -106,9 +106,11 @@ export function manifestHosts({
   return pipe(
     Record.values(environments),
     Array.flatMap(({ domain: parentDomain }) =>
-      Array.map(domains, ({ subdomain }) =>
-        hostOf({ subdomain, parentDomain }),
-      ),
+      parentDomain === undefined
+        ? []
+        : Array.map(domains, ({ subdomain }) =>
+            hostOf({ subdomain, parentDomain }),
+          ),
     ),
     Array.dedupe,
   )

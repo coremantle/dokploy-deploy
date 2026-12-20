@@ -34379,7 +34379,7 @@ var ParentDomain = Schema_exports.String.check(
     { message: "a domain is a lowercase DNS name such as example.com" }
   )
 ).annotate({
-  description: "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`."
+  description: "Parent domain of the environment's hosts: each host is `<subdomain>.<domain>`. Required when `domains` declares at least one entry; omit it for a service with no public host."
 });
 var Subdomain = Schema_exports.String.check(
   Schema_exports.isPattern(new RegExp(`^${dnsLabel}$`, "u"), {
@@ -34444,7 +34444,7 @@ var ManifestEnvironment = Schema_exports.Struct({
   }),
   secrets: Schema_exports.optionalKey(EnvironmentSecrets),
   env: Schema_exports.optionalKey(PlainEnv),
-  domain: ParentDomain
+  domain: Schema_exports.optionalKey(ParentDomain)
 });
 var Manifest = Schema_exports.Struct({
   version: Schema_exports.Literal(1),
@@ -34456,7 +34456,10 @@ var Manifest = Schema_exports.Struct({
   environments: Schema_exports.Record(EnvironmentName, ManifestEnvironment).check(
     Schema_exports.isMinProperties(1)
   ),
-  domains: Schema_exports.NonEmptyArray(ManifestDomain)
+  domains: Schema_exports.Array(ManifestDomain).annotate({
+    default: [],
+    description: "Public routes of the compose, the same in every environment. Absent or empty: the service has no public host, and `apply` deletes every domain the compose has in Dokploy."
+  }).pipe(Schema_exports.withDecodingDefaultKey(Effect_exports.succeed([])))
 }).annotate({
   title: "dokploy-deploy manifest",
   description: "Deployment manifest of an application deployed by coremantle/dokploy-deploy."
@@ -34464,6 +34467,11 @@ var Manifest = Schema_exports.Struct({
   Schema_exports.makeFilter(({ secrets, environments }) => {
     const infisical = Object.entries(environments).filter(([, environment]) => !isOpenBao(environment)).map(([name]) => name);
     return secrets !== void 0 || infisical.length === 0 ? true : `environment(s) ${infisical.join(", ")} read Infisical (no \`secrets.openbao\`), which needs the top-level \`secrets.folder\``;
+  })
+).check(
+  Schema_exports.makeFilter(({ domains, environments }) => {
+    const withoutDomain = Object.entries(environments).filter(([, environment]) => environment.domain === void 0).map(([name]) => name);
+    return domains.length === 0 || withoutDomain.length === 0 ? true : `environment(s) ${withoutDomain.join(", ")} declare no \`domain\`, which every environment needs when \`domains\` declares a route`;
   })
 );
 function isOpenBao(environment) {
@@ -35805,7 +35813,7 @@ function manifestHosts({
   return pipe(
     Record_exports.values(environments),
     Array_exports.flatMap(
-      ({ domain: parentDomain }) => Array_exports.map(
+      ({ domain: parentDomain }) => parentDomain === void 0 ? [] : Array_exports.map(
         domains,
         ({ subdomain }) => hostOf({ subdomain, parentDomain })
       )
@@ -37876,6 +37884,34 @@ function resolveOpenBaoProvider({
     })
   );
 }
+function desiredDomainsOf({
+  manifest,
+  environment,
+  services
+}) {
+  if (Array_exports.isReadonlyArrayEmpty(manifest.domains)) {
+    return Effect_exports.succeed([]).pipe(
+      Effect_exports.withSpan("DeploymentPlanner.desiredDomains")
+    );
+  }
+  return pipe(
+    Option_exports.fromUndefinedOr(environment.domain),
+    // Defect: the manifest schema refuses an environment without a domain when domains declares a route.
+    Effect_exports.fromOption(
+      () => "an environment needs a domain when domains declares a route"
+    ),
+    Effect_exports.orDie,
+    Effect_exports.flatMap(
+      (parentDomain) => desiredDomains({
+        parentDomain,
+        services,
+        domains: manifest.domains,
+        compose: manifest.composeFile
+      })
+    ),
+    Effect_exports.withSpan("DeploymentPlanner.desiredDomains")
+  );
+}
 var ManifestDeploymentPlanner = class _ManifestDeploymentPlanner {
   plan;
   dependencies;
@@ -37931,10 +37967,9 @@ var ManifestDeploymentPlanner = class _ManifestDeploymentPlanner {
       Effect_exports.flatMap(
         (compose4) => Effect_exports.all({
           compose: Effect_exports.succeed(compose4),
-          domains: desiredDomains({
-            domains: manifest.domains,
-            parentDomain: environment.domain,
-            compose: manifest.composeFile,
+          domains: desiredDomainsOf({
+            manifest,
+            environment,
             services: compose4.services
           }),
           target: this.resolveTarget(environment.dokploy)
@@ -38332,7 +38367,17 @@ function envChanges({ changes: { env } }) {
   }
   return ["#### Environment", "", "| Change | Key |", "| --- | --- |", ...rows];
 }
-function domainsSection({ changes: { domains } }) {
+function noDomainNote({ domains }) {
+  if (domains.length > 0) return [];
+  return [
+    "",
+    "The manifest declares no domain: the service has no public host, and `apply` deletes any domain the compose has in Dokploy."
+  ];
+}
+function domainsSection(plan) {
+  return [...domainChanges(plan), ...noDomainNote(plan)];
+}
+function domainChanges({ changes: { domains } }) {
   const rows = [
     ...Array_exports.map(
       domains.create,
