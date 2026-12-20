@@ -12,7 +12,8 @@ the deploy — with an API key scoped to its Dokploy project.
 > Dokploy deployed the job's commit. `v1` is the first tag that acts on
 > Dokploy; `v0` stays on the read-only `v0.1.0`. Since `v1.3.0` an
 > environment can read [OpenBao](#openbao-secrets-secretsopenbao) instead of
-> an Infisical folder.
+> an Infisical folder; since `v1.5.0` a service may declare
+> [no domain at all](#a-service-with-no-public-host).
 
 ## Usage
 
@@ -169,8 +170,8 @@ domains:
 | `environments.<name>.secrets.provider` | no       | see below                    | Dokploy vault provider that reads `secrets.folder` for this environment.                                                                                                     |
 | `environments.<name>.secrets.openbao`  | no       | —                            | Reads OpenBao instead of Infisical: providers and the explicit env mapping, see [OpenBao secrets](#openbao-secrets-secretsopenbao). Excludes `secrets.provider`.             |
 | `environments.<name>.env`              | no       | —                            | Plain, non-secret values written into the env as they are, see [Plain values](#plain-values-env).                                                                            |
-| `environments.<name>.domain`           | yes      | —                            | Parent domain: every host is `<subdomain>.<domain>`.                                                                                                                         |
-| `domains[]`                            | yes, ≥ 1 | —                            | Shared by every environment.                                                                                                                                                 |
+| `environments.<name>.domain`           | see →    | —                            | Parent domain: every host is `<subdomain>.<domain>`. Required when `domains` declares at least one entry.                                                                    |
+| `domains[]`                            | no       | `[]`                         | Shared by every environment. Absent or empty: [no public host](#a-service-with-no-public-host).                                                                              |
 | `domains[].service`                    | yes      | —                            | Compose service the domain routes to.                                                                                                                                        |
 | `domains[].subdomain`                  | yes      | —                            | A single DNS label.                                                                                                                                                          |
 | `domains[].port`                       | yes      | —                            | Container port, 1–65535.                                                                                                                                                     |
@@ -184,6 +185,21 @@ default provider is the one babel creates when onboarding the project:
 `infisical-<project>`, plus `-<environment>` unless the Dokploy environment is
 named exactly `production`, both as lowercase slugs of the Dokploy names (64
 characters at most).
+
+### A service with no public host
+
+A service reached only from inside — through a Traefik file route, a private
+network — leaves `domains` out (or writes `domains: []`) and its
+environments' `domain` with it: an environment needs a `domain` only when
+`domains` declares at least one entry, and the manifest is refused, naming
+the environment, when one is missing.
+
+With no domain declared, `plan` and `apply` keep the same rule as for any
+other manifest — the application owns every domain of its compose: `plan`
+lists every domain the compose still has in Dokploy as a deletion, and
+`apply` deletes it (see [What `apply` writes](#what-apply-writes)). The plan
+comment says the manifest declares no domain. Every Traefik router host left
+in the compose labels is reported as a stray host (a warning).
 
 ### OpenBao secrets (`secrets.openbao`)
 
@@ -408,8 +424,8 @@ names (added, changed, removed), never a current value.
 4. creates, with `domain.create`, the missing ones;
 5. deletes, last, with `domain.delete`, every domain of the compose the
    manifest does not declare: **the application owns every domain of its
-   compose**. A failed create thus never leaves a compose without its old
-   route.
+   compose** — with no `domains` at all, every domain of the compose. A
+   failed create thus never leaves a compose without its old route.
 
 6. deploys the compose, unless `deploy: false` — see [the deploy](#the-deploy).
 

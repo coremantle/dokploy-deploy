@@ -67,7 +67,19 @@ function envChanges({ changes: { env } }: DeploymentPlan) {
   return ['#### Environment', '', '| Change | Key |', '| --- | --- |', ...rows]
 }
 
-function domainsSection({ changes: { domains } }: DeploymentPlan) {
+function noDomainNote({ domains }: DeploymentPlan) {
+  if (domains.length > 0) return []
+  return [
+    '',
+    'The manifest declares no domain: the service has no public host, and `apply` deletes any domain the compose has in Dokploy.',
+  ]
+}
+
+function domainsSection(plan: DeploymentPlan) {
+  return [...domainChanges(plan), ...noDomainNote(plan)]
+}
+
+function domainChanges({ changes: { domains } }: DeploymentPlan) {
   const rows = [
     ...Array.map(
       domains.create,

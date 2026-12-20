@@ -179,6 +179,64 @@ describe('DeploymentApplier', () => {
       }),
   )
 
+  effect(
+    'should delete every domain of the compose when the manifest declares none',
+    () =>
+      Effect.gen(function* () {
+        // Given: no declared domain, and Dokploy holding a route on the compose
+        const world = fakeDokploy({
+          env: desiredEnv,
+          domains: [{ domainId: 'domain-web', ...web }],
+        })
+
+        // When: applying, then planning and applying again
+        const first = yield* applyTo({
+          world,
+          plan: planAgainst({ world, desired: [] }),
+        })
+        const firstWrites = [...world.writes]
+        world.writes.length = 0
+        const second = yield* applyTo({
+          world,
+          plan: planAgainst({ world, desired: [] }),
+        })
+
+        // Then: the route is deleted once, and the compose is left with none
+        expect(firstWrites).toEqual(['domain.delete domain-web'])
+        expect(first).toEqual({
+          env: false,
+          created: 0,
+          updated: 0,
+          deleted: 1,
+        })
+        expect(second).toEqual({
+          env: false,
+          created: 0,
+          updated: 0,
+          deleted: 0,
+        })
+        expect(world.writes).toEqual([])
+        expect(world.domains).toEqual([])
+      }),
+  )
+
+  effect('should write no domain for a manifest that declares none', () =>
+    Effect.gen(function* () {
+      // Given: no declared domain and none on the compose, a stale env
+      const world = fakeDokploy({ env: 'MESSAGE=literal\n', domains: [] })
+
+      // When: applying
+      const applied = yield* applyTo({
+        world,
+        plan: planAgainst({ world, desired: [] }),
+      })
+
+      // Then: only the env is written
+      expect(world.writes).toEqual(['compose.saveEnvironment'])
+      expect(applied).toEqual({ env: true, created: 0, updated: 0, deleted: 0 })
+    }),
+  )
+
   effect('should refuse allowedMethods before writing anything', () =>
     Effect.gen(function* () {
       // Given: a manifest restricting the methods of a domain
