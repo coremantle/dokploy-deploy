@@ -71,6 +71,23 @@ export class DeploymentFailedError extends Schema.TaggedError<DeploymentFailedEr
   }
 }
 
+// Why: without queue-timeout one budget runs from the request (`whole`); with it, `queue` bounds the wait for Dokploy to pick the request up and `run` the deployment from then on.
+export type TimedWait = 'whole' | 'queue' | 'run'
+
+function timeoutMessage({
+  seconds,
+  report,
+  wait,
+}: {
+  readonly seconds: number
+  readonly report: DeploymentReport
+  readonly wait: TimedWait
+}): string {
+  return report.deploymentId === undefined
+    ? `Dokploy did not start the deployment within ${seconds} seconds: it is still waiting in Dokploy's queue, shared by every project; ${wait === 'queue' ? 'raise queue-timeout' : 'raise deploy-timeout, or give the queue its own queue-timeout,'} if the queue is often this long`
+    : `Dokploy deployment ${report.deploymentId} was still ${report.status} ${wait === 'run' ? `${seconds} seconds after it started` : `after ${seconds} seconds`}; it goes on in Dokploy, raise deploy-timeout if builds are often this long`
+}
+
 export class DeploymentTimeoutError extends Schema.TaggedError<DeploymentTimeoutError>()(
   'DeploymentTimeoutError',
   {
@@ -81,17 +98,19 @@ export class DeploymentTimeoutError extends Schema.TaggedError<DeploymentTimeout
   static after({
     timeout,
     report,
+    wait = 'whole',
   }: {
     readonly timeout: Duration.Duration
     readonly report: DeploymentReport
+    readonly wait?: TimedWait
   }): DeploymentTimeoutError {
-    const seconds = Duration.toSeconds(timeout)
     return new DeploymentTimeoutError({
       report,
-      message:
-        report.deploymentId === undefined
-          ? `Dokploy did not start the deployment within ${seconds} seconds: it is still waiting in Dokploy's queue, shared by every project; raise deploy-timeout if the queue is often this long`
-          : `Dokploy deployment ${report.deploymentId} was still ${report.status} after ${seconds} seconds; it goes on in Dokploy, raise deploy-timeout if builds are often this long`,
+      message: timeoutMessage({
+        report,
+        wait,
+        seconds: Duration.toSeconds(timeout),
+      }),
     })
   }
 }
@@ -193,6 +212,7 @@ export interface DeployRequest {
   readonly composeId: string
   readonly commit: Option.Option<string>
   readonly timeout: Duration.Duration
+  readonly queueTimeout: Option.Option<Duration.Duration>
 }
 
 export interface ComposeDeployerShape {
@@ -319,13 +339,23 @@ class DokployComposeDeployer implements ComposeDeployerShape {
     )
   }
 
-  private requestDeployment({ composeId, timeout }: DeployRequest) {
+  private requestDeployment({
+    composeId,
+    timeout,
+    queueTimeout,
+  }: DeployRequest) {
     return pipe(
       this.dependencies.dokploy.deployCompose(composeId),
       Effect.tap(() =>
         EffectLog.info('ComposeDeployer requested the deployment', {
           composeId,
           timeoutSeconds: Duration.toSeconds(timeout),
+          ...Option.match(queueTimeout, {
+            onNone: () => ({}),
+            onSome: (queue) => ({
+              queueTimeoutSeconds: Duration.toSeconds(queue),
+            }),
+          }),
         }),
       ),
       Effect.withSpan('ComposeDeployer.requestDeployment', {
@@ -344,9 +374,65 @@ class DokployComposeDeployer implements ComposeDeployerShape {
     return pipe(
       Ref.make(Option.none<DokployDeployment>()),
       Effect.flatMap((seen) =>
-        this.pollUntilFinished({ known, seen, request }),
+        Option.match(request.queueTimeout, {
+          onNone: () =>
+            this.pollUntilFinished({
+              known,
+              seen,
+              request,
+              timeout: request.timeout,
+              wait: 'whole',
+            }),
+          onSome: (queueTimeout) =>
+            pipe(
+              this.awaitPickup({ known, seen, request, queueTimeout }),
+              Effect.andThen(() =>
+                this.pollUntilFinished({
+                  known,
+                  seen,
+                  request,
+                  timeout: request.timeout,
+                  wait: 'run',
+                }),
+              ),
+            ),
+        }),
       ),
       Effect.withSpan('ComposeDeployer.awaitEnd', {
+        attributes: { composeId: request.composeId },
+      }),
+    )
+  }
+
+  private awaitPickup({
+    known,
+    seen,
+    request,
+    queueTimeout,
+  }: {
+    readonly known: ReadonlySet<string>
+    readonly seen: Ref.Ref<Option.Option<DokployDeployment>>
+    readonly request: DeployRequest
+    readonly queueTimeout: Duration.Duration
+  }) {
+    // Why: Dokploy creates the deployment only when its queue picks the request up, so its first sighting ends the wait in the queue and starts deploy-timeout.
+    return pipe(
+      this.observe({ known, seen, composeId: request.composeId }),
+      Effect.repeat({
+        schedule: Schedule.spaced(pollInterval),
+        until: Option.isSome,
+      }),
+      Effect.catch((error: DokployError) => this.lostSight({ seen, error })),
+      Effect.timeoutOrElse({
+        duration: queueTimeout,
+        orElse: () =>
+          this.timedOut({
+            seen,
+            timeout: queueTimeout,
+            wait: 'queue',
+          }),
+      }),
+      Effect.withSpan('ComposeDeployer.awaitPickup', {
         attributes: { composeId: request.composeId },
       }),
     )
@@ -356,10 +442,14 @@ class DokployComposeDeployer implements ComposeDeployerShape {
     known,
     seen,
     request,
+    timeout,
+    wait,
   }: {
     readonly known: ReadonlySet<string>
     readonly seen: Ref.Ref<Option.Option<DokployDeployment>>
     readonly request: DeployRequest
+    readonly timeout: Duration.Duration
+    readonly wait: TimedWait
   }) {
     return pipe(
       this.observe({ known, seen, composeId: request.composeId }),
@@ -376,8 +466,8 @@ class DokployComposeDeployer implements ComposeDeployerShape {
       ),
       Effect.catch((error: DokployError) => this.lostSight({ seen, error })),
       Effect.timeoutOrElse({
-        duration: request.timeout,
-        orElse: () => this.timedOut({ seen, timeout: request.timeout }),
+        duration: timeout,
+        orElse: () => this.timedOut({ seen, timeout, wait }),
       }),
       Effect.withSpan('ComposeDeployer.pollUntilFinished', {
         attributes: { composeId: request.composeId },
@@ -419,9 +509,11 @@ class DokployComposeDeployer implements ComposeDeployerShape {
   private timedOut({
     seen,
     timeout,
+    wait,
   }: {
     readonly seen: Ref.Ref<Option.Option<DokployDeployment>>
     readonly timeout: Duration.Duration
+    readonly wait: TimedWait
   }) {
     return pipe(
       Ref.get(seen),
@@ -429,6 +521,7 @@ class DokployComposeDeployer implements ComposeDeployerShape {
         Effect.fail(
           DeploymentTimeoutError.after({
             timeout,
+            wait,
             report: Option.match(last, {
               onNone: () => ({ status: 'queued' }),
               onSome: reportOf,
